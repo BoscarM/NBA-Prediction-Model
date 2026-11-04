@@ -3,13 +3,19 @@ import pandas as pd
 from datetime import date
 from sklearn.linear_model import LinearRegression
 from elo import run_elo, rating_for
+from calibration import walk_forward_predictions, fit_margin_to_prob, win_prob
 
 # --- Injury settings: these must match injury_features.py ---
 WINDOW = 10          # look at each team's previous 10 games
 MIN_GAMES = 5        # need at least 5 earlier games this season (same rule as training)
 ROTATION_MIN = 15    # "rotation player" = averages 15+ minutes over that window
-# Must match the best row in train_model.py's output. Use ["PTS_OUT"] if "+ Points out" won.
+# Must match the best row in train_model.py's output.
 INJURY_FEATURES = ["PTS_OUT"]
+
+# --- Betting settings ---
+MIN_EDGE = 0.05      # only recommend a bet when the model's win chance beats the market price by 5+ points
+LOG_FILE = "prediction_log.csv"
+TODAY = pd.Timestamp(date.today())
 
 raw = pd.read_csv("nba_games_raw.csv", parse_dates=["GAME_DATE"])
 raw["WIN"] = (raw["WL"] == "W").astype(int)
@@ -35,6 +41,9 @@ features = [c + s for c in base for s in ["_home", "_away"]]
 
 # Train on every game we have
 model = LinearRegression().fit(df[features], df["MARGIN"])
+
+# Learn how a predicted margin maps to a win probability, using honest out-of-sample predictions
+CAL_A, CAL_B = fit_margin_to_prob(walk_forward_predictions(df, features))
 
 # Map team abbreviations (e.g. "LAL") to team IDs
 latest = raw.sort_values("GAME_DATE").groupby("TEAM_ID").last()
@@ -110,11 +119,34 @@ def ask_out(abbr, game_date):
     return out["PPG"].sum(), out["MPG"].sum(), out["NAME"].tolist()
 
 
+def parse_percent(text):
+    """'63', '63%' or '0.63' -> 0.63. Returns None if blank or unreadable."""
+    t = text.strip().replace("%", "")
+    if not t:
+        return None
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    if v > 1:
+        v /= 100
+    return v if 0.01 <= v <= 0.99 else None
+
+
+def log_prediction(entry):
+    """Save the prediction so grade_log.py can compare strategies once results are in."""
+    log = pd.read_csv(LOG_FILE) if os.path.exists(LOG_FILE) else pd.DataFrame()
+    if len(log):
+        same = (log["GAME_DATE"] == entry["GAME_DATE"]) & (log["HOME"] == entry["HOME"]) & (log["AWAY"] == entry["AWAY"])
+        log = log[~same]                         # running the same game again replaces the old row
+    pd.concat([log, pd.DataFrame([entry])], ignore_index=True).to_csv(LOG_FILE, index=False)
+
+
 print("Teams:", " ".join(sorted(abbr_to_id)))
 home = input("Home team (e.g. LAL): ").strip().upper()
 away = input("Away team (e.g. BOS): ").strip().upper()
 d = input("Game date YYYY-MM-DD (Enter for today): ").strip()
-game_date = pd.Timestamp(d) if d else pd.Timestamp(date.today())
+game_date = pd.Timestamp(d) if d else TODAY
 
 # Rebuild Elo ratings using only games played before the chosen date
 _, elo_state = run_elo(games_table[games_table["GAME_DATE"] < game_date])
@@ -139,14 +171,49 @@ if use_injuries:
             print(f"  -> {name} missing {pts:.1f} pts and {mins:.1f} min per game: {', '.join(names)}")
 
 margin = predict_margin(h, a)
+p_home = float(win_prob(margin, CAL_A, CAL_B))
 
 winner, loser = (home, away) if margin > 0 else (away, home)
 print(f"\nPrediction: {winner} beats {loser} by about {abs(margin):.1f} points")
 print(f"(Home margin: {margin:+.1f})")
+print(f"Model win probability: {home} {p_home:.1%} | {away} {1 - p_home:.1%}")
 print(f"Elo ratings: {home} {h['ELO']:.0f}, {away} {a['ELO']:.0f}")
 if use_injuries:
     print(f"Injury effect: with nobody out the home margin would be {no_injury_margin:+.1f}; "
           f"with the injuries you entered it is {margin:+.1f} (shift of {margin - no_injury_margin:+.1f}).")
+
+# --- Compare the model with the market ---
+price_home = None
+typed = input(f"\nMarket win % for {home} (e.g. 63), or press Enter to skip: ")
+if typed.strip():
+    price_home = parse_percent(typed)
+    if price_home is None:
+        print("  (couldn't read that as a percentage between 1 and 99, so skipping the betting check)")
+
+if price_home is not None:
+    # The two sides always add to 100%, so a gain for one side is a loss for the other.
+    # The value is on whichever side the model rates higher than the market does.
+    edge_home = p_home - price_home
+    side, side_p, side_price = (home, p_home, price_home) if edge_home >= 0 else (away, 1 - p_home, 1 - price_home)
+    edge = side_p - side_price
+    expected_return = side_p / side_price - 1            # expected profit per $1 wagered
+    kind = "underdog" if side_price < 0.5 else "favorite"
+    print(f"\nMarket: {home} {price_home:.0%} | {away} {1 - price_home:.0%}")
+    if edge >= MIN_EDGE:
+        note = "also the model's projected winner" if side == winner else "NOT the model's projected winner"
+        print(f"BET: {side} to win at {side_price:.0%} ({kind}, {note}).")
+        print(f"     Model says {side_p:.1%}: edge {edge * 100:+.1f} points, expected return {expected_return:+.1%} per $ wagered.")
+    else:
+        print(f"NO BET: the best side is {side} but its edge is only {edge * 100:+.1f} points (minimum is {MIN_EDGE * 100:.0f}).")
+
+if game_date >= TODAY:
+    log_prediction({
+        "GAME_DATE": game_date.strftime("%Y-%m-%d"), "HOME": home, "AWAY": away,
+        "PROJ_HOME_MARGIN": round(margin, 2), "P_HOME": round(p_home, 4),
+        "MARKET_HOME": price_home if price_home is not None else "",
+        "EDGE_HOME": round(p_home - price_home, 4) if price_home is not None else "",
+    })
+    print(f"\nSaved to {LOG_FILE}.")
 
 for name, s in [(home, h), (away, a)]:
     if (game_date - s["last_game"]).days > 14:
