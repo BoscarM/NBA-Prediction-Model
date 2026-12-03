@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 from calibration import walk_forward_predictions, fit_margin_to_prob, win_prob
+from advanced import ADV_FEATURES
 
 INJURY_FEATURES = ["PTS_OUT"]      # keep this the same as in predict.py
 
@@ -8,6 +9,8 @@ df = pd.read_csv("model_data.csv", parse_dates=["GAME_DATE"])
 base = ["PM_L5", "PM_L10", "PM_L20", "WINPCT_SEASON", "REST", "B2B", "ELO"]
 if all(f"{c}_{s}" in df.columns for c in INJURY_FEATURES for s in ("home", "away")):
     base += INJURY_FEATURES
+if ADV_FEATURES and all(f"{c}_{s}" in df.columns for c in ADV_FEATURES for s in ("home", "away")):
+    base += ADV_FEATURES            # advanced stats chosen in advanced.py (same as predict.py)
 features = [c + s for c in base for s in ["_home", "_away"]]
 
 oos = walk_forward_predictions(df, features)

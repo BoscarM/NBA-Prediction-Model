@@ -4,6 +4,7 @@ from datetime import date
 from sklearn.linear_model import LinearRegression
 from elo import run_elo, rating_for
 from calibration import walk_forward_predictions, fit_margin_to_prob, win_prob
+from advanced import ADV_FEATURES, add_advanced_features
 
 # --- Injury settings: these must match injury_features.py ---
 WINDOW = 10          # look at each team's previous 10 games
@@ -34,9 +35,16 @@ else:
     print("Injury data not found, so this will predict WITHOUT injuries.")
     print("(Run pull_players.py, injury_features.py and build_features.py to enable them.)\n")
 
+# Advanced stats (efficiency, pace, opponent-adjusted net rating). Which ones are used is set in advanced.py.
+use_adv = bool(ADV_FEATURES) and all(f"{c}_{s}" in df.columns for c in ADV_FEATURES for s in ("home", "away"))
+if ADV_FEATURES and not use_adv:
+    print("Advanced stats not found in model_data.csv, so this will predict WITHOUT them. (Run build_features.py.)\n")
+
 base = ["PM_L5", "PM_L10", "PM_L20", "WINPCT_SEASON", "REST", "B2B", "ELO"]
 if use_injuries:
     base += INJURY_FEATURES
+if use_adv:
+    base += ADV_FEATURES
 features = [c + s for c in base for s in ["_home", "_away"]]
 
 # Train on every game we have
@@ -74,6 +82,16 @@ def team_state(abbr, game_date, elo_state):
         "MIN_OUT": 0.0,
         "last_game": games["GAME_DATE"].iloc[-1],
     }
+
+
+def current_advanced(game_date, team_ids):
+    """Advanced stats going into the upcoming game, built by the SAME code that built the training data.
+    Each team gets an empty placeholder game on game_date; its features come only from earlier games."""
+    hist = raw[raw["GAME_DATE"] < game_date]
+    placeholders = pd.DataFrame({"TEAM_ID": team_ids, "GAME_ID": [-(i + 1) for i in range(len(team_ids))], "GAME_DATE": game_date})
+    out = add_advanced_features(pd.concat([hist, placeholders], ignore_index=True))
+    out = out[out["GAME_ID"] < 0].set_index("TEAM_ID")
+    return {tid: out.loc[tid, ADV_FEATURES].to_dict() for tid in team_ids}
 
 
 def rotation(abbr, game_date):
@@ -154,6 +172,14 @@ _, elo_state = run_elo(games_table[games_table["GAME_DATE"] < game_date])
 h = team_state(home, game_date, elo_state)
 a = team_state(away, game_date, elo_state)
 
+if use_adv:
+    adv = current_advanced(game_date, [abbr_to_id[home], abbr_to_id[away]])
+    for name, s in ((home, h), (away, a)):
+        vals = adv[abbr_to_id[name]]
+        if any(pd.isna(v) for v in vals.values()):
+            print(f"Warning: not enough recent games for {name}'s advanced stats; using 0 (league average) for the missing ones.")
+        s.update({k: (0.0 if pd.isna(v) else v) for k, v in vals.items()})
+
 
 def predict_margin(h, a):
     row = {f"{c}_home": h[c] for c in base}
@@ -225,4 +251,6 @@ for name, s in [(home, h), (away, a)]:
 # python injury_features.py
 # python build_features.py
 # python train_model.py
+# python calibrate.py        (optional: run once, or after a data refresh)
 # python predict.py
+# python grade_log.py        (run after games finish, to grade logged predictions)

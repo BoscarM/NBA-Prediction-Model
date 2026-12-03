@@ -1,10 +1,14 @@
 import os
 import pandas as pd
 from elo import run_elo
+from advanced import add_advanced_features, ADV_COLUMNS
 
 raw = pd.read_csv("nba_games_raw.csv")
 raw["GAME_DATE"] = pd.to_datetime(raw["GAME_DATE"])
 raw = raw.sort_values(["TEAM_ID", "GAME_DATE"]).reset_index(drop=True)
+
+# Advanced stats (efficiency, pace, opponent-adjusted net rating), computed by advanced.py from the box-score columns
+raw = raw.merge(add_advanced_features(raw), on=["TEAM_ID", "GAME_ID"], how="left").reset_index(drop=True)
 
 raw["WIN"] = (raw["WL"] == "W").astype(int)
 g = raw.groupby("TEAM_ID")
@@ -29,7 +33,7 @@ raw["B2B"] = (raw["REST"] == 1).astype(int)
 
 # Split into home and away rows, then join into one row per game
 is_home = raw["MATCHUP"].str.contains("vs.")
-feat_cols = ["PM_L5", "PM_L10", "PM_L20", "WINPCT_SEASON", "REST", "B2B"]
+feat_cols = ["PM_L5", "PM_L10", "PM_L20", "WINPCT_SEASON", "REST", "B2B"] + ADV_COLUMNS
 
 home = raw[is_home][["GAME_ID", "GAME_DATE", "TEAM_ID", "SEASON_LABEL", "PLUS_MINUS"] + feat_cols]
 away = raw[~is_home][["GAME_ID", "TEAM_ID"] + feat_cols]
