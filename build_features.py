@@ -2,6 +2,7 @@ import os
 import pandas as pd
 from elo import run_elo
 from advanced import add_advanced_features, ADV_COLUMNS
+from rest_days import add_rest_features, cross_features, REST_TEAM_COLUMNS
 
 raw = pd.read_csv("nba_games_raw.csv")
 raw["GAME_DATE"] = pd.to_datetime(raw["GAME_DATE"])
@@ -9,6 +10,9 @@ raw = raw.sort_values(["TEAM_ID", "GAME_DATE"]).reset_index(drop=True)
 
 # Advanced stats (efficiency, pace, opponent-adjusted net rating), computed by advanced.py from the box-score columns
 raw = raw.merge(add_advanced_features(raw), on=["TEAM_ID", "GAME_ID"], how="left").reset_index(drop=True)
+
+# Rest and schedule-density features (rest_days.py), computed from game dates only
+raw = raw.merge(add_rest_features(raw), on=["TEAM_ID", "GAME_ID"], how="left").reset_index(drop=True)
 
 raw["WIN"] = (raw["WL"] == "W").astype(int)
 g = raw.groupby("TEAM_ID")
@@ -33,7 +37,7 @@ raw["B2B"] = (raw["REST"] == 1).astype(int)
 
 # Split into home and away rows, then join into one row per game
 is_home = raw["MATCHUP"].str.contains("vs.")
-feat_cols = ["PM_L5", "PM_L10", "PM_L20", "WINPCT_SEASON", "REST", "B2B"] + ADV_COLUMNS
+feat_cols = ["PM_L5", "PM_L10", "PM_L20", "WINPCT_SEASON", "REST", "B2B"] + ADV_COLUMNS + REST_TEAM_COLUMNS
 
 home = raw[is_home][["GAME_ID", "GAME_DATE", "TEAM_ID", "SEASON_LABEL", "PLUS_MINUS"] + feat_cols]
 away = raw[~is_home][["GAME_ID", "TEAM_ID"] + feat_cols]
@@ -42,6 +46,9 @@ home = home.rename(columns={"TEAM_ID": "HOME_TEAM_ID", **{c: c + "_home" for c i
 away = away.rename(columns={"TEAM_ID": "AWAY_TEAM_ID", **{c: c + "_away" for c in feat_cols}})
 
 games = home.merge(away, on="GAME_ID")
+# Columns that compare the two teams: a back-to-back team facing a rested opponent
+for name, values in cross_features(games["REST_home"], games["REST_away"]).items():
+    games[name] = values
 games["MARGIN"] = games["PLUS_MINUS"]
 games = games.dropna(subset=["MARGIN"])
 

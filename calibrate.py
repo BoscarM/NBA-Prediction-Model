@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 from calibration import walk_forward_predictions, fit_margin_to_prob, win_prob
 from advanced import ADV_FEATURES
+from rest_days import REST_TEAM_FEATURES, REST_CROSS_FEATURES
 
 INJURY_FEATURES = ["PTS_OUT"]      # keep this the same as in predict.py
 
@@ -11,7 +12,12 @@ if all(f"{c}_{s}" in df.columns for c in INJURY_FEATURES for s in ("home", "away
     base += INJURY_FEATURES
 if ADV_FEATURES and all(f"{c}_{s}" in df.columns for c in ADV_FEATURES for s in ("home", "away")):
     base += ADV_FEATURES            # advanced stats chosen in advanced.py (same as predict.py)
-features = [c + s for c in base for s in ["_home", "_away"]]
+use_rest = bool(REST_TEAM_FEATURES or REST_CROSS_FEATURES) and \
+    all(f"{c}_{s}" in df.columns for c in REST_TEAM_FEATURES for s in ("home", "away")) and \
+    all(c in df.columns for c in REST_CROSS_FEATURES)          # rest features chosen in rest_days.py (same as predict.py)
+if use_rest:
+    base += REST_TEAM_FEATURES
+features = [c + s for c in base for s in ["_home", "_away"]] + (REST_CROSS_FEATURES if use_rest else [])
 
 oos = walk_forward_predictions(df, features)
 a, b = fit_margin_to_prob(oos)

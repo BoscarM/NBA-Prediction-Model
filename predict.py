@@ -5,6 +5,7 @@ from sklearn.linear_model import LinearRegression
 from elo import run_elo, rating_for
 from calibration import walk_forward_predictions, fit_margin_to_prob, win_prob
 from advanced import ADV_FEATURES, add_advanced_features
+from rest_days import REST_TEAM_FEATURES, REST_CROSS_FEATURES, add_rest_features, cross_features
 
 # --- Injury settings: these must match injury_features.py ---
 WINDOW = 10          # look at each team's previous 10 games
@@ -40,12 +41,22 @@ use_adv = bool(ADV_FEATURES) and all(f"{c}_{s}" in df.columns for c in ADV_FEATU
 if ADV_FEATURES and not use_adv:
     print("Advanced stats not found in model_data.csv, so this will predict WITHOUT them. (Run build_features.py.)\n")
 
+# Rest / schedule features. Which ones are used is set in rest_days.py.
+use_rest = bool(REST_TEAM_FEATURES or REST_CROSS_FEATURES) and \
+    all(f"{c}_{s}" in df.columns for c in REST_TEAM_FEATURES for s in ("home", "away")) and \
+    all(c in df.columns for c in REST_CROSS_FEATURES)
+if (REST_TEAM_FEATURES or REST_CROSS_FEATURES) and not use_rest:
+    print("Rest features not found in model_data.csv, so this will predict WITHOUT them. (Run build_features.py.)\n")
+
 base = ["PM_L5", "PM_L10", "PM_L20", "WINPCT_SEASON", "REST", "B2B", "ELO"]
 if use_injuries:
     base += INJURY_FEATURES
 if use_adv:
     base += ADV_FEATURES
-features = [c + s for c in base for s in ["_home", "_away"]]
+if use_rest:
+    base += REST_TEAM_FEATURES
+cross = REST_CROSS_FEATURES if use_rest else []
+features = [c + s for c in base for s in ["_home", "_away"]] + cross
 
 # Train on every game we have
 model = LinearRegression().fit(df[features], df["MARGIN"])
@@ -92,6 +103,15 @@ def current_advanced(game_date, team_ids):
     out = add_advanced_features(pd.concat([hist, placeholders], ignore_index=True))
     out = out[out["GAME_ID"] < 0].set_index("TEAM_ID")
     return {tid: out.loc[tid, ADV_FEATURES].to_dict() for tid in team_ids}
+
+
+def current_rest(game_date, team_ids):
+    """Rest / schedule features going into the upcoming game, built by the SAME code that built the training data."""
+    hist = raw[raw["GAME_DATE"] < game_date]
+    placeholders = pd.DataFrame({"TEAM_ID": team_ids, "GAME_ID": [-(i + 1) for i in range(len(team_ids))], "GAME_DATE": game_date})
+    out = add_rest_features(pd.concat([hist, placeholders], ignore_index=True))
+    out = out[out["GAME_ID"] < 0].set_index("TEAM_ID")
+    return {tid: out.loc[tid, REST_TEAM_FEATURES].to_dict() for tid in team_ids}
 
 
 def rotation(abbr, game_date):
@@ -180,10 +200,17 @@ if use_adv:
             print(f"Warning: not enough recent games for {name}'s advanced stats; using 0 (league average) for the missing ones.")
         s.update({k: (0.0 if pd.isna(v) else v) for k, v in vals.items()})
 
+if use_rest and REST_TEAM_FEATURES:
+    rest_now = current_rest(game_date, [abbr_to_id[home], abbr_to_id[away]])
+    h.update(rest_now[abbr_to_id[home]])
+    a.update(rest_now[abbr_to_id[away]])
+
 
 def predict_margin(h, a):
     row = {f"{c}_home": h[c] for c in base}
     row.update({f"{c}_away": a[c] for c in base})
+    if cross:
+        row.update({k: int(v) for k, v in cross_features(h["REST"], a["REST"]).items() if k in cross})
     return model.predict(pd.DataFrame([row])[features])[0]
 
 
